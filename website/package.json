@@ -36,6 +36,8 @@
     "typescript": "^6.0.3"
   },
   "overrides": {
+    "tinypool": "2.1.2",
+    "websocket-driver": "0.8.0",
     "serialize-javascript": "^7.0.5",
     "uuid": "^14.0.0"
   },
