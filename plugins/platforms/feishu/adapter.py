@@ -208,6 +208,7 @@ _DEFAULT_WEBHOOK_PATH = "/feishu/webhook"
 _FEISHU_DEDUP_TTL_SECONDS = 24 * 60 * 60          # 24 hours — matches openclaw
 _FEISHU_SENDER_NAME_TTL_SECONDS = 10 * 60          # 10 minutes sender-name cache
 _FEISHU_WEBHOOK_MAX_BODY_BYTES = 1 * 1024 * 1024   # 1 MB body limit
+_FEISHU_WEBHOOK_REPLAY_WINDOW_SECONDS = 300
 _FEISHU_WEBHOOK_RATE_WINDOW_SECONDS = 60            # sliding window for rate limiter
 _FEISHU_WEBHOOK_RATE_LIMIT_MAX = 120               # max requests per window per IP — matches openclaw
 _FEISHU_WEBHOOK_RATE_MAX_KEYS = 4096               # max tracked keys (prevents unbounded growth)
@@ -3460,13 +3461,6 @@ class FeishuAdapter(BasePlatformAdapter):
     async def _handle_webhook_request(self, request: Any) -> Any:
         remote_ip = (getattr(request, "remote", None) or "unknown")
 
-        # Rate limiting — composite key: app_id:path:remote_ip (matches openclaw key structure).
-        rate_key = f"{self._app_id}:{self._webhook_path}:{remote_ip}"
-        if not self._check_webhook_rate_limit(rate_key):
-            logger.warning("[Feishu] Webhook rate limit exceeded for %s", remote_ip)
-            self._record_webhook_anomaly(remote_ip, "429")
-            return web.Response(status=429, text="Too Many Requests")
-
         # Content-Type guard — Feishu always sends application/json.
         headers = getattr(request, "headers", {}) or {}
         content_type = str(headers.get("Content-Type", "") or "").split(";")[0].strip().lower()
@@ -3515,24 +3509,34 @@ class FeishuAdapter(BasePlatformAdapter):
             # Compare as bytes: compare_digest raises TypeError on a str with
             # non-ASCII characters, and the token comes from the request body.
             if not incoming_token or not hmac.compare_digest(
-                incoming_token.encode(), self._verification_token.encode()
+                incoming_token.encode("utf-8", "surrogatepass"),
+                self._verification_token.encode("utf-8", "surrogatepass"),
             ):
                 logger.warning("[Feishu] Webhook rejected: invalid verification token from %s", remote_ip)
                 self._record_webhook_anomaly(remote_ip, "401-token")
                 return web.Response(status=401, text="Invalid verification token")
 
-        # URL verification challenge — Feishu includes the verification token in
-        # challenge requests. Validate the token (above) before reflecting the
-        # challenge so an unauthenticated remote request cannot prove endpoint
-        # control by getting attacker-supplied challenge data echoed back.
-        if payload.get("type") == "url_verification":
-            return web.json_response({"challenge": payload.get("challenge", "")})
-
-        # Timing-safe signature verification (only enforced when encrypt_key is set).
-        if self._encrypt_key and not self._is_webhook_signature_valid(request.headers, body_bytes):
+        # Feishu sends URL verification unsigned. Only the token check above
+        # can authenticate a challenge. Other events require configured signatures.
+        is_challenge = payload.get("type") == "url_verification"
+        if (
+            self._encrypt_key
+            and not is_challenge
+            and not self._is_webhook_signature_valid(request.headers, body_bytes)
+        ):
             logger.warning("[Feishu] Webhook rejected: invalid signature from %s", remote_ip)
             self._record_webhook_anomaly(remote_ip, "401-sig")
             return web.Response(status=401, text="Invalid signature")
+
+        # Keep rejected requests and unsigned challenges out of the delivery quota.
+        rate_key = f"{self._app_id}:{self._webhook_path}:{remote_ip}"
+        if (self._verification_token or not is_challenge) and not self._check_webhook_rate_limit(rate_key):
+            logger.warning("[Feishu] Webhook rate limit exceeded for %s", remote_ip)
+            self._record_webhook_anomaly(remote_ip, "429")
+            return web.Response(status=429, text="Too Many Requests")
+
+        if is_challenge:
+            return web.json_response({"challenge": payload.get("challenge", "")})
 
         if payload.get("encrypt"):
             logger.error("[Feishu] Encrypted webhook payloads are not supported by Hermes webhook mode")
@@ -3581,7 +3585,11 @@ class FeishuAdapter(BasePlatformAdapter):
             computed = hashlib.sha256(content.encode("utf-8")).hexdigest()
             # Compare as bytes: compare_digest raises TypeError on a str with
             # non-ASCII characters, and the signature is a raw request header.
-            return hmac.compare_digest(computed.encode(), signature.encode())
+            # The signed timestamp limits replay even after message-id deduplication expires.
+            return (
+                hmac.compare_digest(computed.encode(), signature.encode())
+                and abs(time.time() - int(timestamp)) <= _FEISHU_WEBHOOK_REPLAY_WINDOW_SECONDS
+            )
         except Exception:
             logger.debug("[Feishu] Signature verification raised an exception", exc_info=True)
             return False

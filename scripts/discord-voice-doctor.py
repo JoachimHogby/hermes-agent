@@ -61,7 +61,13 @@ def check_packages():
     """Check Python package dependencies. Returns True if all critical deps OK."""
     global _discord_available
     section("Python Packages")
-    ok = True
+    from tools.lazy_deps import feature_install_command, feature_missing
+
+    repair = feature_install_command("platform.discord")
+    missing = feature_missing("platform.discord")
+    ok = not missing
+    if missing:
+        check("Discord voice dependencies", False, f"need {', '.join(missing)}. Run {repair}")
 
     # discord.py
     try:
@@ -69,7 +75,7 @@ def check_packages():
         _discord_available = True
         check("discord.py", True, f"v{discord.__version__}")
     except ImportError:
-        check("discord.py", False, "pip install discord.py[voice]")
+        check("discord.py", False, repair)
         ok = False
 
     # PyNaCl
@@ -81,10 +87,10 @@ def check_packages():
             nacl.secret.Aead(bytes(32))
             check("PyNaCl", True, f"v{ver}")
         except (AttributeError, Exception):
-            check("PyNaCl (Aead)", False, f"v{ver} — need >=1.5.0")
+            check("PyNaCl (Aead)", False, repair)
             ok = False
     except ImportError:
-        check("PyNaCl", False, "pip install PyNaCl>=1.5.0")
+        check("PyNaCl", False, repair)
         ok = False
 
     # davey (DAVE E2EE)
@@ -92,7 +98,7 @@ def check_packages():
         import davey
         check("davey (DAVE E2EE)", True, f"v{getattr(davey, '__version__', '?')}")
     except ImportError:
-        check("davey (DAVE E2EE)", False, "pip install davey")
+        check("davey (DAVE E2EE)", False, repair)
         ok = False
 
     # Optional: local STT

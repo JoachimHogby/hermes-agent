@@ -415,36 +415,81 @@ def conversation_history_after_compression(agent: Any, messages: list) -> Option
     return None
 
 
-def _ensure_compressed_has_user_turn(original_messages: list, compressed: list) -> None:
-    """Preserve a real user turn when a compressor returns assistant/tool-only context.
+def _attach_todo_snapshot(original: list, compressed: list, snapshot: str) -> None:
+    """Keep generated planning notes inside the historical handoff."""
+    from agent.context_compressor import (
+        ContextCompressor, _SUMMARY_END_MARKER, _fresh_compaction_message_copy,
+    )
 
-    On repeated compaction the protected head decays to the system prompt only,
-    the middle summary can land as ``role="assistant"``, and a tool-heavy tail
-    can be all assistant/tool — so the compacted transcript can legitimately
-    contain zero user messages. Strict chat templates (LM Studio / llama.cpp
-    Jinja) then fail with "No user query found in messages" (#55677).
+    for i in range(len(compressed) - 1, -1, -1):
+        row = compressed[i]
+        if not ContextCompressor._has_compressed_summary_metadata(row):
+            continue
+        content = row.get("content")
+        tail = content
+        if isinstance(content, list) and content and isinstance(content[-1], dict):
+            tail = content[-1].get("text")
+        if isinstance(tail, str) and tail.endswith(_SUMMARY_END_MARKER):
+            text = tail.removesuffix(_SUMMARY_END_MARKER) + snapshot + "\n\n" + _SUMMARY_END_MARKER
+            copy = _fresh_compaction_message_copy(row)
+            copy["content"] = text
+            if isinstance(content, list):
+                copy["content"] = [*content[:-1], {**content[-1], "text": text}]
+            compressed[i] = copy
+            return
 
-    The restored turn is appended at the END: the guard only runs when
-    ``compressed`` currently ends with an assistant/tool message (any existing
-    user turn — including a todo-snapshot append — short-circuits the
-    ``any()`` check), so appending a user message never creates consecutive
-    same-role messages. ``_fresh_compaction_message_copy`` copies the message
-    and strips the ``_db_persisted`` marker so the rotation/in-place flush
-    still persists the restored row to the new session (#57491).
+    # Plugin compressors may return a plain assistant summary. Keep role
+    # order intact and leave the task list in the todo tool if no safe
+    # summary slot exists. Never edit user content or a tool-call pair.
+    from tools.todo_tool import TODO_INJECTION_HEADER
 
-    If the pre-compression transcript itself carried no user turn at all
-    (near-impossible — every real conversation opens with a user request —
-    but kept as a defensive backstop), a minimal continuation marker is
-    appended instead so strict templates still see a user message.
-    """
-    if any(isinstance(msg, dict) and msg.get("role") == "user" for msg in compressed):
+    candidates = [
+        i for i, row in enumerate(compressed)
+        if isinstance(row, dict) and row.get("role") == "assistant"
+        and not row.get("tool_calls") and isinstance(row.get("content"), str)
+    ]
+    if len(candidates) != 1:
         return
-    from agent.context_compressor import _fresh_compaction_message_copy
+    i = candidates[0]
+    content = compressed[i]["content"]
+    if TODO_INJECTION_HEADER in content or any(
+        isinstance(row, dict) and row.get("content") == content for row in original
+    ):
+        return
+    copy = _fresh_compaction_message_copy(compressed[i])
+    copy["content"] = content + "\n\n" + snapshot
+    compressed[i] = copy
+
+
+def _ensure_compressed_has_user_turn(original_messages: list, compressed: list) -> None:
+    """Keep the live request distinct from user-role history across rotation.
+
+    Some templates require a leading user row (#52160). Keep the summary
+    in that role and separate it from the restored request when necessary.
+    Copies must drop the old database persistence marker (#57491).
+    """
+    from agent.context_compressor import ContextCompressor, _fresh_compaction_message_copy
+
+    def is_user(row):
+        return isinstance(row, dict) and row.get("role") == "user"
+
+    def is_request(row):
+        return is_user(row) and not ContextCompressor._is_internal_user_turn(row)
+
+    if any(is_request(row) for row in compressed):
+        return
 
     for msg in reversed(original_messages):
-        if not isinstance(msg, dict) or msg.get("role") != "user":
+        if not is_request(msg):
             continue
+        if compressed and is_user(compressed[-1]):
+            compressed.append({"role": "assistant", "content": "[End of historical context]"})
         compressed.append(_fresh_compaction_message_copy(msg))
+        return
+
+    # Without a real request, an existing user-role summary already
+    # satisfies templates requiring at least one user message (#55677).
+    if any(is_user(row) for row in compressed):
         return
     compressed.append({
         "role": "user",
@@ -807,10 +852,10 @@ def compress_context(
                         "check auxiliary.compression.model in config.yaml."
                     )
 
+        _ensure_compressed_has_user_turn(messages, compressed)
         todo_snapshot = agent._todo_store.format_for_injection()
         if todo_snapshot:
-            compressed.append({"role": "user", "content": todo_snapshot})
-        _ensure_compressed_has_user_turn(messages, compressed)
+            _attach_todo_snapshot(messages, compressed, todo_snapshot)
 
         agent._invalidate_system_prompt()
         new_system_prompt = agent._build_system_prompt(system_message)

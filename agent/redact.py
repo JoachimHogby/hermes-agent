@@ -11,6 +11,7 @@ import logging
 import os
 import re
 import shlex
+from urllib.parse import unquote_plus
 
 logger = logging.getLogger(__name__)
 
@@ -247,11 +248,11 @@ _DB_CONNSTR_RE = re.compile(
 #
 # Guards against false positives:
 #   - 8+ char floor skips short usernames (git, admin, root, deploy, ubuntu).
-#   - The token class ``[^\s:@/]`` cannot cross ``/``, so an ``@`` sitting in a
+#   - The token class ``[^\s:@/?#]`` stops at authority boundaries, so an ``@`` sitting in a
 #     path or query (e.g. ``?q=user@example.com``) is never treated as userinfo.
 _URL_BARE_TOKEN_RE = re.compile(
     r"((?:https?|wss?|git|ssh|ftp|ftps|sftp)://)"  # scheme
-    r"([^\s:@/]{8,})"                               # bare token (no colon/slash/@), 8+ chars
+    r"([^\s:@/?#]{8,})"                               # bare token in authority, 8+ chars
     r"(@[^\s]+)",                                   # @host...
     re.IGNORECASE,
 )
@@ -282,8 +283,14 @@ _URL_WITH_QUERY_RE = re.compile(
 # (not just DB protocols already covered by _DB_CONNSTR_RE above).
 # Catches things like `https://user:token@api.example.com/v1/foo`.
 _URL_USERINFO_RE = re.compile(
-    r"(https?|wss?|ftp)://([^/\s:@]+):([^/\s@]+)@",
+    r"(https?|wss?|ftp)://([^/\s:@?#]+):([^/\s@?#]+)@",
 )
+
+# RPC output also covers opaque credentials in relative references.
+_STRICT_QUERY_KEYS = frozenset(key.replace("-", "_") for key in _SENSITIVE_QUERY_PARAMS)
+_STRICT_URL_PARAM_RE = re.compile(r"([?#&;])([A-Za-z0-9_.~+%\-]+)=([^#&;\s\"'<>]*)")
+
+_STRICT_URL_USERINFO_RE = re.compile(r"(//)([^/\s?#@]+)@")
 
 # HTTP access logs often use a relative request target rather than a full URL:
 # `"POST /webhook?password=... HTTP/1.1"`. The full-URL redactor above only
@@ -488,12 +495,35 @@ def _mask_token_nonreusable(token: str) -> str:
     return f"«redacted:{label}…»" if label else "«redacted-secret»"
 
 
+def _canonical_url_param_name(name: str) -> str:
+    """Decode a URL parameter name (up to 3 unquote rounds) for case-insensitive matching."""
+    decoded = name
+    for _ in range(3):
+        next_value = unquote_plus(decoded)
+        if next_value == decoded:
+            break
+        decoded = next_value
+    return decoded.casefold().replace("-", "_")
+
+
+def _redact_strict_url_credentials(text: str) -> str:
+    """Strict egress-boundary redaction of URL credentials (absolute, relative and
+    network references); preserves keys, separators, public params, hosts, paths."""
+    text = _STRICT_URL_PARAM_RE.sub(
+        lambda m: f"{m.group(1)}{m.group(2)}=***"
+        if _canonical_url_param_name(m.group(2)) in _STRICT_QUERY_KEYS else m.group(0), text)
+    return _STRICT_URL_USERINFO_RE.sub(
+        lambda m: f"{m.group(1)}{m.group(2).partition(':')[0]}:***@" if ":" in m.group(2) else f"{m.group(1)}***@",
+        text)
+
+
 def redact_sensitive_text(
     text: str,
     *,
     force: bool = False,
     code_file: bool = False,
     file_read: bool = False,
+    redact_url_credentials: bool = False,
 ) -> str:
     """Apply all redaction patterns to a block of text.
 
@@ -501,6 +531,8 @@ def redact_sensitive_text(
     Enabled by default. Disable via security.redact_secrets: false in config.yaml.
     Set force=True for safety boundaries that must never return raw secrets
     regardless of the user's global logging redaction preference.
+
+    Set redact_url_credentials=True to mask opaque URL credentials at RPC boundaries.
 
     Set code_file=True to skip the ENV-assignment and JSON-field regex
     patterns when the text is known to be source code (e.g. MAX_TOKENS=***
@@ -535,6 +567,10 @@ def redact_sensitive_text(
         return text
     if not (force or _REDACT_ENABLED):
         return text
+    # At diagnostic boundaries, mask complete URL values before generic
+    # token matchers can split them or obscure their parameter names.
+    if redact_url_credentials:
+        text = _redact_strict_url_credentials(text)
 
     # file_read content shouldn't hit the source-code ENV/JSON false-positive
     # paths either (it's config/data, not log lines).
@@ -652,8 +688,7 @@ def redact_sensitive_text(
     if "eyJ" in text:
         text = _JWT_RE.sub(lambda m: _mask_token(m.group(0)), text)
 
-    # NOTE: Web-URL redaction (query params + userinfo + HTTP access-log
-    # request targets) is intentionally OFF. Many legitimate workflows pass
+    # Web-URL redaction is off by default. Many legitimate workflows pass
     # opaque tokens through query strings — magic-link checkouts, OAuth
     # callbacks the agent is meant to follow, pre-signed share URLs — and
     # blanket-redacting param values by name breaks those skills mid-flow.

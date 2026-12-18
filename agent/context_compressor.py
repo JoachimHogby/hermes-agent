@@ -298,6 +298,17 @@ _FALLBACK_TURN_MAX_CHARS = 700
 _AUTO_FOCUS_MAX_TURNS = 3
 _AUTO_FOCUS_TURN_MAX_CHARS = 260
 _AUTO_FOCUS_MAX_CHARS = 700
+
+# User-role rows stamped by the runtime are not human requests.
+_SYNTHETIC_USER_FLAGS = (
+    "_todo_snapshot_synthetic",
+    "_empty_recovery_synthetic",
+    "_verification_stop_synthetic",
+    "_pre_verify_synthetic",
+    "_dropped_toolcall_nudge",
+    "_kanban_stop_synthetic",
+)
+
 # Keep a short run of recent messages verbatim even when the token budget is
 # already exhausted.  The public ``protect_last_n`` default is intentionally
 # high for small/light tails, but using all 20 as a hard floor here would bring
@@ -1765,7 +1776,7 @@ class ContextCompressor(ContextEngine):
 
         parts = []
         for msg in turns:
-            role = msg.get("role", "unknown")
+            role = "internal context" if self._is_internal_user_turn(msg) else msg.get("role", "unknown")
             content = msg.get("content")
             if isinstance(content, list):
                 text_parts: list[str] = []
@@ -1903,7 +1914,7 @@ class ContextCompressor(ContextEngine):
                         _collect_paths_from_jsonish(parsed)
 
         for msg in turns_to_summarize:
-            role = msg.get("role", "unknown")
+            role = "internal context" if self._is_internal_user_turn(msg) else msg.get("role", "unknown")
             text = _compact_fallback_turn(msg.get("content"))
             _collect_path_mentions(text, relevant_files)
 
@@ -2561,6 +2572,20 @@ This compaction should PRIORITISE preserving all information related to the focu
         return bool(message.get(COMPRESSED_SUMMARY_METADATA_KEY))
 
     @classmethod
+    def _is_internal_user_turn(cls, message: Dict[str, Any]) -> bool:
+        """SessionDB retains the text of older task snapshots but drops metadata."""
+        if message.get("role") != "user":
+            return False
+        if any(message.get(flag) for flag in _SYNTHETIC_USER_FLAGS):
+            return True
+        from tools.todo_tool import is_legacy_todo_snapshot
+
+        content = message.get("content")
+        return (cls._has_compressed_summary_metadata(message)
+                or cls._is_context_summary_content(content)
+                or is_legacy_todo_snapshot(content))
+
+    @classmethod
     def _derive_auto_focus_topic(
         cls,
         messages: List[Dict[str, Any]],
@@ -2572,7 +2597,7 @@ This compaction should PRIORITISE preserving all information related to the focu
             if msg.get("role") != "user":
                 continue
             content = msg.get("content")
-            if cls._is_context_summary_content(content):
+            if cls._is_internal_user_turn(msg):
                 continue
             text = redact_sensitive_text(_content_text_for_contains(content).strip())
             if not text:
@@ -2791,9 +2816,7 @@ This compaction should PRIORITISE preserving all information related to the focu
         """
         for i in range(len(messages) - 1, head_end - 1, -1):
             msg = messages[i]
-            if msg.get("role") == "user" and not self._is_context_summary_content(
-                msg.get("content")
-            ):
+            if msg.get("role") == "user" and not self._is_internal_user_turn(msg):
                 return i
         return -1
 

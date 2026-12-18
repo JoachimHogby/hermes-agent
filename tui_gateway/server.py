@@ -15776,15 +15776,18 @@ def _(rid, params: dict) -> dict:
     except ImportError:
         return _err(rid, 5001, "shell.exec unavailable: approval safety module not importable")
     try:
+        from agent.redact import redact_sensitive_text
+
         r = subprocess.run(
             cmd, shell=True, capture_output=True, text=True, timeout=30, cwd=os.getcwd(),
-            stdin=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL, env=hermes_subprocess_env(),
         )
+        # Redact before slicing so a token split by a size limit cannot leak.
         return _ok(
             rid,
             {
-                "stdout": r.stdout[-4000:],
-                "stderr": r.stderr[-2000:],
+                "stdout": redact_sensitive_text(r.stdout or "", force=True, redact_url_credentials=True)[-4000:],
+                "stderr": redact_sensitive_text(r.stderr or "", force=True, redact_url_credentials=True)[-2000:],
                 "code": r.returncode,
             },
         )

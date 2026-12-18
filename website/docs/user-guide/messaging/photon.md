@@ -42,7 +42,7 @@ automatically.
 ## Prerequisites
 
 - A Photon account — sign up at [app.photon.codes][app]
-- **Node.js 18.17 or newer** on PATH (`node --version`)
+- **Node.js 22.12 or newer** on PATH (`node --version`)
 - A phone number that can receive iMessage (used to bind your account)
 
 That's it — there is no public URL or tunnel to set up.
@@ -188,7 +188,7 @@ Common issues:
 - **`No iMessage line assigned yet`** — Spectrum is enabled but no line
   has been provisioned; re-run `hermes photon setup` or check the
   [dashboard][app].
-- **Sidecar won't start** — confirm `node --version` is 18.17+ and that
+- **Sidecar won't start** - confirm `node --version` is 22.12+ and that
   `hermes photon install-sidecar` completed without errors.
 
 ## Limits today

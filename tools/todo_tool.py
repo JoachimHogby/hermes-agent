@@ -30,12 +30,37 @@ VALID_STATUSES = {"pending", "in_progress", "completed", "cancelled"}
 # task description, and active lists are a handful of items, not hundreds.
 MAX_TODO_CONTENT_CHARS = 4000
 MAX_TODO_ITEMS = 256
+TODO_INJECTION_HEADER = "[Your active task list was preserved across context compression]"
 # Upper bound on a single todo tool-result payload accepted during history
 # hydration. The gateway/API server replays caller-supplied conversation
 # history to rebuild the store, so an oversized forged result is dropped
 # before it is parsed and re-injected (see AIAgent._hydrate_todo_store).
 MAX_TODO_RESULT_CHARS = 512_000
 _TRUNCATION_MARKER = "… [truncated]"
+
+
+def is_legacy_todo_snapshot(content: Any) -> bool:
+    """Match complete persisted task lists, leaving pasted lists with comments intact."""
+    if not isinstance(content, str) or not content.startswith(TODO_INJECTION_HEADER + "\n"):
+        return False
+    # Old descriptions could span lines and even contain status suffixes.
+    # A matching suffix can end an item or be part of the description.
+    # Keep both interpretations until the final line, in a single pass.
+    pending_ids = set()
+    endings = set()
+    at_boundary = True
+    for line in content.split("\n")[1:]:
+        if at_boundary:
+            if line.startswith("- [ ] "):
+                pending_ids.add(" (pending)")
+            elif line.startswith("- [>] "):
+                pending_ids.add(" (in_progress)")
+        # Legacy item IDs could also span lines before the separator.
+        if ". " in line:
+            endings.update(pending_ids)
+            pending_ids.clear()
+        at_boundary = line.endswith(tuple(endings))
+    return at_boundary
 
 
 class TodoStore:
@@ -135,7 +160,7 @@ class TodoStore:
         if not active_items:
             return None
 
-        lines = ["[Your active task list was preserved across context compression]"]
+        lines = [TODO_INJECTION_HEADER, "Internal planning notes for reference only. Follow the latest user request."]
         for item in active_items:
             marker = markers.get(item["status"], "[?]")
             lines.append(f"- {marker} {item['id']}. {item['content']} ({item['status']})")

@@ -3284,7 +3284,7 @@ class TestWebhookSecurity(unittest.TestCase):
         encrypt_key = "test_secret"
         adapter = self._make_adapter(encrypt_key)
         body = b'{"type":"event"}'
-        timestamp = "1700000000"
+        timestamp = str(int(time.time()))
         nonce = "abc123"
         content = f"{timestamp}{nonce}{encrypt_key}" + body.decode("utf-8")
         sig = hashlib.sha256(content.encode("utf-8")).hexdigest()
@@ -3294,7 +3294,7 @@ class TestWebhookSecurity(unittest.TestCase):
     def test_signature_invalid_rejected(self):
         adapter = self._make_adapter("test_secret")
         headers = {
-            "x-lark-request-timestamp": "1700000000",
+            "x-lark-request-timestamp": str(int(time.time())),
             "x-lark-request-nonce": "abc",
             "x-lark-signature": "deadbeef" * 8,
         }

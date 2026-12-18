@@ -269,7 +269,19 @@ def _config_overrides(config: dict) -> dict[str, str]:
     # Fallback providers
     fallbacks = config.get("fallback_providers", [])
     if fallbacks:
-        overrides["fallback_providers"] = str(fallbacks)
+        from agent.redact import redact_sensitive_text
+
+        # Never render keys, headers or unknown provider settings in diagnostics.
+        public = [
+            {
+                key: redact_sensitive_text(entry[key], force=True, redact_url_credentials=True)
+                for key in ("provider", "model", "base_url")
+                if isinstance(entry.get(key), str)
+            }
+            for entry in fallbacks
+            if isinstance(entry, dict)
+        ] if isinstance(fallbacks, list) else []
+        overrides["fallback_providers"] = str(public) if public else "configured"
 
     return overrides
 
