@@ -224,3 +224,67 @@ class TestFallbackStreakFollowsRotation:
         assert child != parent
         assert compressor._fallback_compression_streak == 1
         assert db.get_compression_fallback_streak(child) == 1
+
+
+def test_todo_snapshot_is_internal_after_session_rotation(tmp_path):
+    db = SessionDB(db_path=tmp_path / "state.db")
+    db.create_session("TODO_ROT", source="cli")
+    agent = _build_agent_with_db(db, "TODO_ROT")
+    agent._todo_store.write([{"id": "1", "content": "Draft outline", "status": "pending"}])
+    agent.context_compressor.compress.return_value = [
+        {"role": "assistant", "content": "Historical notes"}
+    ]
+    messages = [{"role": "user", "content": "Describe the document"}]
+    compressed, _ = agent._compress_context(messages, "sys", approx_tokens=120_000)
+    compressor = ContextCompressor.__new__(ContextCompressor)
+    compressor._previous_summary = None
+    agent._flush_messages_to_session_db(compressed)
+    restored = db.get_messages_as_conversation(agent.session_id)
+    projected = [{"role": row["role"], "content": row["content"]} for row in restored]
+    focus = compressor._derive_auto_focus_topic(projected)
+    assert focus == "Recent user focus:\n- Describe the document"
+    assert compressor._find_last_user_message_idx(projected, 0) == 1
+    assert projected[1] == {"role": "user", "content": "Describe the document"}
+    assert "Draft outline" in str(projected)
+    assert "[USER]: [Your active task list" not in compressor._serialize_for_summary(projected)
+    assert "User asked: 'Describe the document'" in compressor._build_static_fallback_summary(projected)
+
+
+def test_task_notes_stay_inside_summary_boundary():
+    from agent.context_compressor import (
+        COMPRESSED_SUMMARY_METADATA_KEY, SUMMARY_PREFIX, _SUMMARY_END_MARKER,
+    )
+    from agent.conversation_compression import _attach_todo_snapshot
+
+    summary = f"{SUMMARY_PREFIX}\nHistory\n\n{_SUMMARY_END_MARKER}"
+    request = {"role": "user", "content": "Describe the document"}
+    for content in [summary, [{"type": "text", "text": summary}]]:
+        row = {"role": "assistant", "content": content, COMPRESSED_SUMMARY_METADATA_KEY: True}
+        rows = [row, request]
+        _attach_todo_snapshot([], rows, "Draft outline")
+        assert len(rows) == 2 and rows[-1] is request
+        assert "Draft outline" not in str(row)
+        updated = rows[0]["content"]
+        text = updated if isinstance(updated, str) else updated[-1]["text"]
+        assert text.endswith("Draft outline\n\n" + _SUMMARY_END_MARKER)
+
+
+def test_restored_task_notes_are_not_user_requests():
+    from tools.todo_tool import TODO_INJECTION_HEADER
+
+    compressor = ContextCompressor.__new__(ContextCompressor)
+    compressor._previous_summary = None
+    legacy = {"role": "user", "content": TODO_INJECTION_HEADER + "\n- [ ] 1. Draft outline (pending)"}
+    assert compressor._derive_auto_focus_topic([legacy]) is None
+    assert compressor._find_last_user_message_idx([legacy], 0) == -1
+    assert "[INTERNAL CONTEXT]" in compressor._serialize_for_summary([legacy])
+    assert "User asked:" not in compressor._build_static_fallback_summary([legacy])
+
+
+def test_snapshot_leaves_preserved_plain_messages_unchanged():
+    from agent.conversation_compression import _attach_todo_snapshot
+
+    original = [{"role": "user", "content": "Question"}, {"role": "assistant", "content": "Answer"}]
+    compressed = [dict(row) for row in original]
+    _attach_todo_snapshot(original, compressed, "Draft outline")
+    assert compressed == original
