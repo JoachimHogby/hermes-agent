@@ -340,3 +340,20 @@ def test_rotation_preserves_question_after_pasted_task_list():
     assert "[USER]" in compressor._serialize_for_summary(rows)
     fallback = compressor._build_static_fallback_summary(rows)
     assert "User asked:" in fallback and "Which file should I use?" in fallback
+
+
+def test_rotation_preserves_request_after_multiline_legacy_task_notes():
+    from agent.conversation_compression import _ensure_compressed_has_user_turn
+    from tools.todo_tool import TODO_INJECTION_HEADER
+
+    text = (TODO_INJECTION_HEADER + "\n- [ ] 1. Draft outline\nwith examples (pending)"
+            "\n- [>] 2. Check references\n\n- appendix (in_progress)")
+    notes = {"role": "user", "content": text}
+    request = {"role": "user", "content": "Describe the document"}
+    rows = [notes]
+    _ensure_compressed_has_user_turn([request, notes], rows)
+    assert rows[-1] == request
+    assert ContextCompressor._is_internal_user_turn(notes)
+    assert not ContextCompressor._is_internal_user_turn(
+        {"role": "user", "content": text + "\nShould I start with the appendix?"}
+    )

@@ -43,14 +43,23 @@ def is_legacy_todo_snapshot(content: Any) -> bool:
     """Match complete persisted task lists, leaving pasted lists with comments intact."""
     if not isinstance(content, str) or not content.startswith(TODO_INJECTION_HEADER + "\n"):
         return False
+    # The old renderer preserved embedded newlines. A status suffix
+    # terminates an item, after which only another item is allowed.
     items = content.splitlines()[1:]
-    return bool(items) and all(
-        ". " in line and (
-            (line.startswith("- [ ] ") and line.endswith(" (pending)"))
-            or (line.startswith("- [>] ") and line.endswith(" (in_progress)"))
-        )
-        for line in items
-    )
+    suffix = None
+    for line in items:
+        if suffix is None:
+            if ". " not in line:
+                return False
+            if line.startswith("- [ ] "):
+                suffix = " (pending)"
+            elif line.startswith("- [>] "):
+                suffix = " (in_progress)"
+            else:
+                return False
+        if line.endswith(suffix):
+            suffix = None
+    return bool(items) and suffix is None
 
 
 class TodoStore:
