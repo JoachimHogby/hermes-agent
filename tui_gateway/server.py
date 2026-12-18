@@ -15786,8 +15786,8 @@ def _(rid, params: dict) -> dict:
         return _ok(
             rid,
             {
-                "stdout": redact_sensitive_text(r.stdout or "", force=True)[-4000:],
-                "stderr": redact_sensitive_text(r.stderr or "", force=True)[-2000:],
+                "stdout": redact_sensitive_text(r.stdout or "", force=True, redact_url_credentials=True)[-4000:],
+                "stderr": redact_sensitive_text(r.stderr or "", force=True, redact_url_credentials=True)[-2000:],
                 "code": r.returncode,
             },
         )

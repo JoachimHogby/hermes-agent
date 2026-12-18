@@ -110,6 +110,7 @@ def test_valid_signature_outside_replay_window_is_rejected(monkeypatch, offset):
 
 
 def test_malformed_token_is_rejected_without_using_quota(monkeypatch):
+    monkeypatch.setattr("plugins.platforms.feishu.adapter._FEISHU_WEBHOOK_RATE_LIMIT_MAX", 1)
     adapter = _adapter(monkeypatch, FEISHU_VERIFICATION_TOKEN="tok")
     invalid = {"type": "url_verification", "challenge": "x", "token": "bad\udcff"}
     assert _send(adapter, _request(invalid)) == 401
