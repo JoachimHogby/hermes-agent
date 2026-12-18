@@ -248,11 +248,11 @@ _DB_CONNSTR_RE = re.compile(
 #
 # Guards against false positives:
 #   - 8+ char floor skips short usernames (git, admin, root, deploy, ubuntu).
-#   - The token class ``[^\s:@/]`` cannot cross ``/``, so an ``@`` sitting in a
+#   - The token class ``[^\s:@/?#]`` stops at authority boundaries, so an ``@`` sitting in a
 #     path or query (e.g. ``?q=user@example.com``) is never treated as userinfo.
 _URL_BARE_TOKEN_RE = re.compile(
     r"((?:https?|wss?|git|ssh|ftp|ftps|sftp)://)"  # scheme
-    r"([^\s:@/]{8,})"                               # bare token (no colon/slash/@), 8+ chars
+    r"([^\s:@/?#]{8,})"                               # bare token in authority, 8+ chars
     r"(@[^\s]+)",                                   # @host...
     re.IGNORECASE,
 )
@@ -283,7 +283,7 @@ _URL_WITH_QUERY_RE = re.compile(
 # (not just DB protocols already covered by _DB_CONNSTR_RE above).
 # Catches things like `https://user:token@api.example.com/v1/foo`.
 _URL_USERINFO_RE = re.compile(
-    r"(https?|wss?|ftp)://([^/\s:@]+):([^/\s@]+)@",
+    r"(https?|wss?|ftp)://([^/\s:@?#]+):([^/\s@?#]+)@",
 )
 
 # RPC output also covers opaque credentials in relative references.
@@ -567,6 +567,10 @@ def redact_sensitive_text(
         return text
     if not (force or _REDACT_ENABLED):
         return text
+    # At diagnostic boundaries, mask complete URL values before generic
+    # token matchers can split them or obscure their parameter names.
+    if redact_url_credentials:
+        text = _redact_strict_url_credentials(text)
 
     # file_read content shouldn't hit the source-code ENV/JSON false-positive
     # paths either (it's config/data, not log lines).
@@ -683,9 +687,6 @@ def redact_sensitive_text(
     # JWT tokens (eyJ... — base64-encoded JSON headers)
     if "eyJ" in text:
         text = _JWT_RE.sub(lambda m: _mask_token(m.group(0)), text)
-
-    if redact_url_credentials:
-        text = _redact_strict_url_credentials(text)
 
     # Web-URL redaction is off by default. Many legitimate workflows pass
     # opaque tokens through query strings — magic-link checkouts, OAuth
