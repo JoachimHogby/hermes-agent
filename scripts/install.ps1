@@ -1130,6 +1130,7 @@ function Test-Node {
                 }
 
                 $version = & "$HermesHome\node\node.exe" --version
+                if (-not (Test-NodeVersionOk $version)) { throw "Unsupported portable Node.js $version" }
                 Write-Success "Node.js $version installed to $HermesHome\node\ (portable, user-scoped)"
                 $script:HasNode = $true
 
@@ -1176,9 +1177,12 @@ function Test-Node {
             $env:Path = [Environment]::GetEnvironmentVariable("Path", "User") + ";" + [Environment]::GetEnvironmentVariable("Path", "Machine")
             if (Get-Command node -ErrorAction SilentlyContinue) {
                 $version = node --version
-                Write-Success "Node.js $version installed via winget"
-                $script:HasNode = $true
-                return $true
+                if (Test-NodeVersionOk $version) {
+                    Write-Success "Node.js $version installed via winget"
+                    $script:HasNode = $true
+                    return $true
+                }
+                Write-Warn "Unsupported Node.js $version after winget"
             }
         } catch {
             if ($prevEAP) { $ErrorActionPreference = $prevEAP }
@@ -1188,7 +1192,7 @@ function Test-Node {
 
     Write-Info "Install manually: https://nodejs.org/en/download/"
     $script:HasNode = $false
-    return $true
+    return $false
 }
 
 function Update-ProcessPathForPackages {
@@ -2772,10 +2776,12 @@ function Install-Desktop {
     # Node to PATH, so the build never runs on a too-old system Node -- the cause
     # of the opaque "Build desktop app ... exit code 1" failure (Vite crashes on
     # old Node).
-    Test-Node | Out-Null
-    if (-not (Get-Command npm -ErrorAction SilentlyContinue)) {
-        Write-Warn "Skipping desktop build (Node.js / npm not on PATH)"
-        $script:_StageSkippedReason = "Node.js not available"
+    if (-not (Test-Node) -or
+        -not (Get-Command node -ErrorAction SilentlyContinue) -or
+        -not (Test-NodeVersionOk (node --version)) -or
+        -not (Get-Command npm -ErrorAction SilentlyContinue)) {
+        $script:_StageSkippedReason = "Desktop requires npm and Node.js ^22.13 or >=24"
+        Write-Warn $script:_StageSkippedReason
         return
     }
 

@@ -67,3 +67,49 @@ def test_windows_discord_recovery_uses_voice_pins():
     assert set(re.findall(r'"([^"]+)"', specs[1])) == set(
         feature_specs("platform.discord")
     )
+
+
+@pytest.mark.parametrize("shell", ["bash", "pwsh"])
+def test_failed_node_upgrade_stops_desktop_build(shell, tmp_path):
+    """The presence of npm alone must not enable an unsupported build."""
+    if not shutil.which(shell):
+        pytest.skip(f"{shell} is unavailable")
+    if shell == "bash":
+        source = (ROOT / "scripts/install.sh").read_text(encoding="utf-8")
+        functions = "\n".join(
+            re.search(rf"(?ms)^{name}\(\).*?^}}", source).group()
+            for name in ("node_satisfies_build", "install_desktop")
+        )
+        script = (
+            functions
+            + """
+check_node() { HAS_NODE=false; }
+node() { echo v20.19.1; }
+npm() { exit 2; }
+log_error() { :; }
+log_warn() { :; }
+log_info() { :; }
+INSTALL_DIR=$PWD
+install_desktop
+"""
+        )
+        args = ["bash", "-c", script]
+    else:
+        functions = "\n".join(
+            re.search(rf"(?ms)^function {name} .*?^}}", PS).group()
+            for name in ("Test-NodeVersionOk", "Install-Desktop")
+        )
+        script = (
+            functions
+            + """
+function Test-Node { $script:HasNode = $false; return $false }
+function node { 'v20.19.1' }
+function npm { exit 2 }
+function Write-Warn($s) {}
+$InstallDir = $PWD
+Install-Desktop
+if ($script:_StageSkippedReason -like '*Node.js*') { exit 1 }
+"""
+        )
+        args = ["pwsh", "-NoProfile", "-Command", script]
+    assert subprocess.run(args, cwd=tmp_path, timeout=15).returncode == 1

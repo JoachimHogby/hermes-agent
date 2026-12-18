@@ -826,6 +826,11 @@ install_node() {
         if pkg install -y nodejs >/dev/null; then
             local installed_ver
             installed_ver=$(node --version 2>/dev/null)
+            if ! node_satisfies_build "$installed_ver"; then
+                log_warn "Unsupported Node.js $installed_ver from pkg"
+                HAS_NODE=false
+                return 0
+            fi
             log_success "Node.js $installed_ver installed via pkg"
             HAS_NODE=true
         else
@@ -931,6 +936,11 @@ install_node() {
 
     local installed_ver
     installed_ver=$("$HERMES_HOME/node/bin/node" --version 2>/dev/null)
+    if ! node_satisfies_build "$installed_ver"; then
+        log_warn "Unsupported managed Node.js $installed_ver"
+        HAS_NODE=false
+        return 0
+    fi
     log_success "Node.js $installed_ver installed to ~/.hermes/node/"
     HAS_NODE=true
 }
@@ -2770,8 +2780,8 @@ install_desktop() {
     # the build never runs on a too-old system Node — the cause of the opaque
     # "Build desktop app … exit code 1" failure (Vite crashes on old Node).
     check_node
-    if ! command -v npm >/dev/null 2>&1; then
-        log_error "Cannot build desktop app: Node.js / npm unavailable"
+    if ! command -v node >/dev/null 2>&1 || ! node_satisfies_build "$(node --version)" || ! command -v npm >/dev/null 2>&1; then
+        log_error "Cannot build desktop app without npm and Node.js ^22.13 or >=24"
         log_info "Install Node.js and retry: cd $desktop_dir && npm run pack"
         return 1
     fi
