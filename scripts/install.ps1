@@ -1048,11 +1048,7 @@ function Set-GitBashEnvVar {
     Write-Info "If needed, set HERMES_GIT_BASH_PATH manually to your bash.exe path."
 }
 
-# The desktop build runs Vite ^8, which refuses to start on Node outside
-# `^20.19 || >=22.12` -- older Node lacks node:util.styleText, so `vite build`
-# crashes with a SyntaxError that surfaces only as the opaque "Build desktop
-# app ... exit code 1" install failure. Returns $true when a `node --version`
-# string clears that floor.
+# Match the Electron toolchain and the desktop workspace engine range.
 function Test-NodeVersionOk {
     param([string]$Version)
     try {
@@ -1060,9 +1056,7 @@ function Test-NodeVersionOk {
     } catch {
         return $false
     }
-    if ($v.Major -eq 20 -and $v.Minor -ge 19) { return $true }
-    if ($v.Major -ge 22 -and ($v.Major -gt 22 -or $v.Minor -ge 12)) { return $true }
-    return $false
+    return ($v.Major -ge 24 -or ($v.Major -eq 22 -and $v.Minor -ge 13))
 }
 
 function Test-Node {
@@ -1076,7 +1070,7 @@ function Test-Node {
             $script:HasNode = $true
             return $true
         }
-        Write-Warn "Node.js $version is too old for the desktop build (need ^20.19 or >=22.12)"
+        Write-Warn "Node.js $version is unsupported for the desktop build (need ^22.13 or >=24)"
     }
 
     # Prefer a Hermes-managed Node from a previous run over a too-old system one.
@@ -2774,7 +2768,7 @@ function Install-Desktop {
 
     # Always re-resolve Node here. Stages run in separate PowerShell processes,
     # so $script:HasNode from Stage-Node isn't visible; more importantly Test-Node
-    # enforces the build floor (^20.19 || >=22.12) and prepends the Hermes-managed
+    # enforces the build floor (^22.13 || >=24) and prepends the Hermes-managed
     # Node to PATH, so the build never runs on a too-old system Node -- the cause
     # of the opaque "Build desktop app ... exit code 1" failure (Vite crashes on
     # old Node).
@@ -3108,7 +3102,7 @@ function Install-PlatformSdks {
     # Specs mirror pyproject.toml to avoid version drift.
     $sdkMap = @(
         @{ Var = "TELEGRAM_BOT_TOKEN"; Import = "telegram";  Spec = "python-telegram-bot[webhooks]>=22.6,<23" },
-        @{ Var = "DISCORD_BOT_TOKEN";  Import = "discord";   Spec = "discord.py[voice]>=2.7.1,<3" },
+        @{ Var = "DISCORD_BOT_TOKEN";  Import = "discord";   Spec = @("discord.py==2.7.1", "davey==0.1.4", "PyNaCl==1.6.2", "brotlicffi==1.2.1.0", "aiohttp==3.14.5") },
         @{ Var = "SLACK_BOT_TOKEN";    Import = "slack_sdk"; Spec = "slack-sdk>=3.27.0,<4" },
         @{ Var = "SLACK_APP_TOKEN";    Import = "slack_bolt";Spec = "slack-bolt>=1.18.0,<2" },
         @{ Var = "WHATSAPP_ENABLED";   Import = "qrcode";    Spec = "qrcode>=7.0,<8" }
@@ -3139,10 +3133,16 @@ function Install-PlatformSdks {
     try {
         $missing = @()
         foreach ($sdk in $needed) {
-            & $pythonExe -c "import $($sdk.Import)" 2>&1 | Out-Null
+            $specs = @($sdk.Spec)
+            $probe = "import $($sdk.Import)"
+            if ($sdk.Import -eq "discord") {
+                # An importable Discord client may still have the old voice extra.
+                $probe = "import discord, davey, nacl.secret, brotlicffi, aiohttp, sys; from importlib.metadata import version; sys.exit(any(version(pkg) != pin for pkg, pin in (s.split('==') for s in sys.argv[1:])))"
+            }
+            & $pythonExe -c $probe @specs 2>&1 | Out-Null
             if ($LASTEXITCODE -ne 0) {
                 $missing += $sdk
-                Write-Warn "  $($sdk.Import) NOT importable (needed for $($sdk.Var))"
+                Write-Warn "  $($sdk.Import) missing or incompatible (needed for $($sdk.Var))"
             } else {
                 Write-Success "  $($sdk.Import) OK"
             }
@@ -3163,18 +3163,19 @@ function Install-PlatformSdks {
             & $pythonExe -m ensurepip --upgrade 2>&1 | Out-Null
             if ($LASTEXITCODE -ne 0) {
                 Write-Warn "ensurepip failed -- can't auto-install missing SDKs."
-                Write-Info "Manual recovery: $UvCmd pip install `"$($missing[0].Spec)`""
+                Write-Info "Manual recovery: $UvCmd pip install `"$($missing[0].Spec -join '" "')`""
                 return
             }
         }
 
         foreach ($sdk in $missing) {
             Write-Info "  Installing $($sdk.Spec) ..."
-            & $pythonExe -m pip install $sdk.Spec 2>&1 | ForEach-Object { Write-Host "    $_" }
+            $specs = @($sdk.Spec)
+            & $pythonExe -m pip install @specs 2>&1 | ForEach-Object { Write-Host "    $_" }
             if ($LASTEXITCODE -eq 0) {
                 Write-Success "  Installed $($sdk.Import)"
             } else {
-                Write-Warn "  Failed to install $($sdk.Spec). Recover manually: $pythonExe -m pip install `"$($sdk.Spec)`""
+                Write-Warn "  Failed to install $($sdk.Spec). Recover manually: $pythonExe -m pip install `"$($specs -join '" "')`""
             }
         }
     } finally {

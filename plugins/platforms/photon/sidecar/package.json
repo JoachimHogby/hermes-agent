@@ -10,7 +10,7 @@
     "postinstall": "node patch-spectrum-mixed-attachments.mjs"
   },
   "engines": {
-    "node": ">=18.17"
+    "node": ">=22.12.0"
   },
   "dependencies": {
     "spectrum-ts": "8.0.0"
