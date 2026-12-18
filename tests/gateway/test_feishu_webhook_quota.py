@@ -107,3 +107,10 @@ def test_valid_signature_outside_replay_window_is_rejected(monkeypatch, offset):
     assert _send(adapter, _signed(_EVENT, "key", offset)) == 401
     adapter._on_message_event.assert_not_called()
     assert _send(adapter, _signed(_EVENT, "key")) == 200
+
+
+def test_malformed_token_is_rejected_without_using_quota(monkeypatch):
+    adapter = _adapter(monkeypatch, FEISHU_VERIFICATION_TOKEN="tok")
+    invalid = {"type": "url_verification", "challenge": "x", "token": "bad\udcff"}
+    assert _send(adapter, _request(invalid)) == 401
+    assert _send(adapter, _request(_EVENT)) == 200

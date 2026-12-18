@@ -3509,7 +3509,8 @@ class FeishuAdapter(BasePlatformAdapter):
             # Compare as bytes: compare_digest raises TypeError on a str with
             # non-ASCII characters, and the token comes from the request body.
             if not incoming_token or not hmac.compare_digest(
-                incoming_token.encode(), self._verification_token.encode()
+                incoming_token.encode("utf-8", "surrogatepass"),
+                self._verification_token.encode("utf-8", "surrogatepass"),
             ):
                 logger.warning("[Feishu] Webhook rejected: invalid verification token from %s", remote_ip)
                 self._record_webhook_anomaly(remote_ip, "401-token")
