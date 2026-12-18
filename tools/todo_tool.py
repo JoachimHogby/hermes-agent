@@ -39,6 +39,20 @@ MAX_TODO_RESULT_CHARS = 512_000
 _TRUNCATION_MARKER = "… [truncated]"
 
 
+def is_legacy_todo_snapshot(content: Any) -> bool:
+    """Match complete persisted task lists, leaving pasted lists with comments intact."""
+    if not isinstance(content, str) or not content.startswith(TODO_INJECTION_HEADER + "\n"):
+        return False
+    items = content.splitlines()[1:]
+    return bool(items) and all(
+        ". " in line and (
+            (line.startswith("- [ ] ") and line.endswith(" (pending)"))
+            or (line.startswith("- [>] ") and line.endswith(" (in_progress)"))
+        )
+        for line in items
+    )
+
+
 class TodoStore:
     """
     In-memory todo list. One instance per AIAgent (one per session).

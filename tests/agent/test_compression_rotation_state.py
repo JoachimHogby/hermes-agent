@@ -288,3 +288,55 @@ def test_snapshot_leaves_preserved_plain_messages_unchanged():
     compressed = [dict(row) for row in original]
     _attach_todo_snapshot(original, compressed, "Draft outline")
     assert compressed == original
+
+
+def test_rotation_restores_user_turn_after_internal_user_summary(tmp_path):
+    from agent.context_compressor import (
+        COMPRESSED_SUMMARY_METADATA_KEY, SUMMARY_PREFIX, _SUMMARY_END_MARKER,
+    )
+
+    db = SessionDB(db_path=tmp_path / "state.db")
+    db.create_session("USER_SUMMARY", source="cli")
+    agent = _build_agent_with_db(db, "USER_SUMMARY")
+    summary = {"role": "user", "content": f"{SUMMARY_PREFIX}\nHistory\n\n{_SUMMARY_END_MARKER}",
+               COMPRESSED_SUMMARY_METADATA_KEY: True}
+    agent.context_compressor.compress.return_value = [summary]
+    request = {"role": "user", "content": "Describe the document", "_db_persisted": True}
+    compressed, _ = agent._compress_context([request], "sys", approx_tokens=120_000)
+    agent._flush_messages_to_session_db(compressed)
+    restored = db.get_messages_as_conversation(agent.session_id)
+    assert [row["role"] for row in restored] == ["user", "assistant", "user"]
+    assert restored[0]["content"] == summary["content"]
+    assert restored[-1]["content"] == request["content"]
+    assert summary["role"] == "user"
+
+
+def test_rotation_handles_legacy_notes_without_replaying_preserved_requests():
+    from agent.conversation_compression import _ensure_compressed_has_user_turn
+    from tools.todo_tool import TODO_INJECTION_HEADER
+
+    notes = {"role": "user", "content": TODO_INJECTION_HEADER + "\n- [>] 2. Edit (in_progress)"}
+    request = {"role": "user", "content": "Describe the document"}
+    reply = {"role": "assistant", "content": "History"}
+    rows = [notes, reply]
+    _ensure_compressed_has_user_turn([request, notes], rows)
+    assert rows == [notes, reply, request]
+    _ensure_compressed_has_user_turn([request, notes], rows)
+    assert rows == [notes, reply, request]
+    rows = [notes]
+    _ensure_compressed_has_user_turn([notes], rows)
+    assert rows == [notes]
+
+
+def test_rotation_preserves_question_after_pasted_task_list():
+    from tools.todo_tool import TODO_INJECTION_HEADER
+
+    compressor = ContextCompressor.__new__(ContextCompressor)
+    compressor._previous_summary = None
+    content = TODO_INJECTION_HEADER + "\n- [ ] 1. Draft outline (pending)\nWhich file should I use?"
+    rows = [{"role": "user", "content": content}]
+    assert compressor._find_last_user_message_idx(rows, 0) == 0
+    assert "Which file should I use?" in compressor._derive_auto_focus_topic(rows)
+    assert "[USER]" in compressor._serialize_for_summary(rows)
+    fallback = compressor._build_static_fallback_summary(rows)
+    assert "User asked:" in fallback and "Which file should I use?" in fallback

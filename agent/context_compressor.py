@@ -2565,12 +2565,12 @@ This compaction should PRIORITISE preserving all information related to the focu
         """SessionDB retains the text of older task snapshots but drops metadata."""
         if message.get("role") != "user":
             return False
-        from tools.todo_tool import TODO_INJECTION_HEADER
+        from tools.todo_tool import is_legacy_todo_snapshot
 
         content = message.get("content")
         return (cls._has_compressed_summary_metadata(message)
                 or cls._is_context_summary_content(content)
-                or _content_text_for_contains(content).startswith(TODO_INJECTION_HEADER + "\n- ["))
+                or is_legacy_todo_snapshot(content))
 
     @classmethod
     def _derive_auto_focus_topic(
