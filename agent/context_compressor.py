@@ -298,6 +298,17 @@ _FALLBACK_TURN_MAX_CHARS = 700
 _AUTO_FOCUS_MAX_TURNS = 3
 _AUTO_FOCUS_TURN_MAX_CHARS = 260
 _AUTO_FOCUS_MAX_CHARS = 700
+
+# User-role rows stamped by the runtime are not human requests.
+_SYNTHETIC_USER_FLAGS = (
+    "_todo_snapshot_synthetic",
+    "_empty_recovery_synthetic",
+    "_verification_stop_synthetic",
+    "_pre_verify_synthetic",
+    "_dropped_toolcall_nudge",
+    "_kanban_stop_synthetic",
+)
+
 # Keep a short run of recent messages verbatim even when the token budget is
 # already exhausted.  The public ``protect_last_n`` default is intentionally
 # high for small/light tails, but using all 20 as a hard floor here would bring
@@ -2565,6 +2576,8 @@ This compaction should PRIORITISE preserving all information related to the focu
         """SessionDB retains the text of older task snapshots but drops metadata."""
         if message.get("role") != "user":
             return False
+        if any(message.get(flag) for flag in _SYNTHETIC_USER_FLAGS):
+            return True
         from tools.todo_tool import is_legacy_todo_snapshot
 
         content = message.get("content")

@@ -28,6 +28,47 @@ def test_enabled_with_kanban_task(clear_kanban_env):
     assert kanban_stop_nudge_enabled() is True
 
 
+def test_worker_stop_nudge_is_not_the_user_request(clear_kanban_env):
+    from agent.context_compressor import ContextCompressor
+    from agent.conversation_compression import _ensure_compressed_has_user_turn
+
+    clear_kanban_env.setenv("HERMES_KANBAN_TASK", "t_replay")
+    ask = {"role": "user", "content": "Review the release checklist"}
+    nudge = build_kanban_stop_nudge(messages=[ask])
+    assert nudge
+    reminder = {"role": "user", "content": nudge, "_kanban_stop_synthetic": True}
+    history = [ask, reminder]
+    compressed = [{"role": "assistant", "content": "Progress"}]
+    _ensure_compressed_has_user_turn(history, compressed)
+    assert compressed[-1] == ask
+    focus = ContextCompressor._derive_auto_focus_topic
+    assert focus(history) == focus([ask])
+
+    # The same words typed by a person must still survive compression.
+    quoted = {"role": "user", "content": nudge}
+    compressed = []
+    _ensure_compressed_has_user_turn([quoted], compressed)
+    assert compressed == [quoted]
+
+
+@pytest.mark.parametrize("flag", [
+    "_todo_snapshot_synthetic",
+    "_empty_recovery_synthetic",
+    "_verification_stop_synthetic",
+    "_pre_verify_synthetic",
+    "_dropped_toolcall_nudge",
+    "_kanban_stop_synthetic",
+])
+def test_internal_tail_does_not_replace_the_request(flag):
+    from agent.conversation_compression import _ensure_compressed_has_user_turn
+
+    ask = {"role": "user", "content": "Check the release"}
+    internal = {"role": "user", "content": "Continue", flag: True}
+    compressed = [internal.copy()]
+    _ensure_compressed_has_user_turn([ask, internal], compressed)
+    assert compressed[-1] == ask
+
+
 def test_env_can_disable(clear_kanban_env):
     clear_kanban_env.setenv("HERMES_KANBAN_TASK", "t_abc")
     clear_kanban_env.setenv("HERMES_KANBAN_STOP_NUDGE", "0")
