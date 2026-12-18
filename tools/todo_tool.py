@@ -43,23 +43,24 @@ def is_legacy_todo_snapshot(content: Any) -> bool:
     """Match complete persisted task lists, leaving pasted lists with comments intact."""
     if not isinstance(content, str) or not content.startswith(TODO_INJECTION_HEADER + "\n"):
         return False
-    # The old renderer preserved embedded newlines. A status suffix
-    # terminates an item, after which only another item is allowed.
-    items = content.splitlines()[1:]
-    suffix = None
-    for line in items:
-        if suffix is None:
-            if ". " not in line:
-                return False
+    # Old descriptions could span lines and even contain status suffixes.
+    # A matching suffix can end an item or be part of the description.
+    # Keep both interpretations until the final line, in a single pass.
+    pending_ids = set()
+    endings = set()
+    at_boundary = True
+    for line in content.split("\n")[1:]:
+        if at_boundary:
             if line.startswith("- [ ] "):
-                suffix = " (pending)"
+                pending_ids.add(" (pending)")
             elif line.startswith("- [>] "):
-                suffix = " (in_progress)"
-            else:
-                return False
-        if line.endswith(suffix):
-            suffix = None
-    return bool(items) and suffix is None
+                pending_ids.add(" (in_progress)")
+        # Legacy item IDs could also span lines before the separator.
+        if ". " in line:
+            endings.update(pending_ids)
+            pending_ids.clear()
+        at_boundary = line.endswith(tuple(endings))
+    return at_boundary
 
 
 class TodoStore:

@@ -354,6 +354,12 @@ def test_rotation_preserves_request_after_multiline_legacy_task_notes():
     _ensure_compressed_has_user_turn([request, notes], rows)
     assert rows[-1] == request
     assert ContextCompressor._is_internal_user_turn(notes)
+    embedded = text.replace("Draft outline", "Draft outline (pending)")
+    for snapshot in (embedded, embedded.replace("1. Draft", "Chapter\n1. Draft")):
+        assert ContextCompressor._is_internal_user_turn({"role": "user", "content": snapshot})
+    assert not ContextCompressor._is_internal_user_turn(
+        {"role": "user", "content": embedded + "\nShould I start with the appendix?"}
+    )
     assert not ContextCompressor._is_internal_user_turn(
         {"role": "user", "content": text + "\nShould I start with the appendix?"}
     )
